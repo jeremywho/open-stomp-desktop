@@ -1,0 +1,6 @@
+/target/
+/build/
+/third_party/
+*.tmp
+*.bin
+!assets/demo-flash.bin
