@@ -44,6 +44,7 @@ OS_EXPORT void os_set_dsp_mode(int uncapped_desktop);
 
 /* Screen framebuffer (320 x 240). */
 OS_EXPORT const uint16_t *os_fb(void);
+OS_EXPORT uint32_t os_fb_gen(void);
 OS_EXPORT void os_copy_fb_rgba(uint8_t *dst_rgba);
 
 /* LEDs (PWM duty in per-mille 0..1000). */

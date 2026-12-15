@@ -125,13 +125,26 @@ static volatile uint32_t *slot(uint32_t a)
 }
 
 static const uint32_t gpio_base[3] = { GPIO1_BASE, GPIO2_BASE, GPIO3_BASE };
+static volatile uint32_t *g_gpio_dr[3];
+static volatile uint32_t *g_gpio_set[3];
+static volatile uint32_t *g_gpio_clr[3];
+
+static void gpio_cache_init(void)
+{
+    for (int p = 0; p < 3; p++) {
+        g_gpio_dr[p]  = slot(gpio_base[p]);
+        g_gpio_set[p] = slot(gpio_base[p] + 0x84u);
+        g_gpio_clr[p] = slot(gpio_base[p] + 0x88u);
+    }
+}
 
 static void gpio_settle(void)
 {
     for (int p = 0; p < 3; p++) {
-        volatile uint32_t *dr  = slot(gpio_base[p]);
-        volatile uint32_t *set = slot(gpio_base[p] + 0x84u);
-        volatile uint32_t *clr = slot(gpio_base[p] + 0x88u);
+        volatile uint32_t *dr  = g_gpio_dr[p]  ? g_gpio_dr[p]  : slot(gpio_base[p]);
+        volatile uint32_t *set = g_gpio_set[p] ? g_gpio_set[p] : slot(gpio_base[p] + 0x84u);
+        volatile uint32_t *clr = g_gpio_clr[p] ? g_gpio_clr[p] : slot(gpio_base[p] + 0x88u);
+        if (*set == 0 && *clr == 0) continue;
         uint32_t s = (uint32_t)InterlockedExchange((volatile LONG *)set, 0);
         uint32_t c = (uint32_t)InterlockedExchange((volatile LONG *)clr, 0);
         if (s || c) {
@@ -220,14 +233,22 @@ int flash_same(uint32_t off, const void *data, uint32_t len)
     return g_flash && off < FLASH_SIZE && len <= FLASH_SIZE - off && !memcmp(g_flash + off, data, len);
 }
 
-/* ---- LCD framebuffer (320 x 240 RGB565) -------------------------------------------------------------------------- */
+/* ---- LCD framebuffer (320 x 240 RGB565 with pixel-level dirty tracking) ------------------------------------------ */
 static uint16_t g_fb[LCD_W * LCD_H];
 static int wx, wy, ww, wh, wcol, wrow;
+static int g_fb_dirty = 1;
+static volatile LONG g_fb_gen = 1;
 struct lcd_stats lcd_st;
 
-static void px(int x, int y, uint16_t c)
+static inline void px(int x, int y, uint16_t c)
 {
-    if (x >= 0 && x < LCD_W && y >= 0 && y < LCD_H) g_fb[y * LCD_W + x] = c;
+    if (x >= 0 && x < LCD_W && y >= 0 && y < LCD_H) {
+        int idx = y * LCD_W + x;
+        if (g_fb[idx] != c) {
+            g_fb[idx] = c;
+            g_fb_dirty = 1;
+        }
+    }
 }
 
 void lcd_init(void) {}
@@ -237,8 +258,15 @@ void lcd_fill(int x, int y, int w, int h, uint16_t color)
     if (y < 0) { h += y; y = 0; }
     if (x + w > LCD_W) w = LCD_W - x;
     if (y + h > LCD_H) h = LCD_H - y;
-    for (int r = 0; r < h; r++)
-        for (int i = 0; i < w; i++) g_fb[(y + r) * LCD_W + x + i] = color;
+    for (int r = 0; r < h; r++) {
+        uint16_t *row = g_fb + (y + r) * LCD_W + x;
+        for (int i = 0; i < w; i++) {
+            if (row[i] != color) {
+                row[i] = color;
+                g_fb_dirty = 1;
+            }
+        }
+    }
 }
 void lcd_char(int x, int y, char c, uint16_t fg, uint16_t bg, int scale)
 {
@@ -260,8 +288,14 @@ void lcd_put(uint16_t c)
     if (++wcol == ww) { wcol = 0; wrow++; }
 }
 int lcd_framebuffer_on(void) { return 1; }
-void lcd_flush(void) {}
-void lcd_flush_sync(void) {}
+void lcd_flush(void)
+{
+    if (g_fb_dirty) {
+        g_fb_dirty = 0;
+        InterlockedIncrement(&g_fb_gen);
+    }
+}
+void lcd_flush_sync(void) { lcd_flush(); }
 int lcd_idle(void) { return 1; }
 const volatile uint16_t *lcd_fb(void) { return g_fb; }
 uint32_t lcd_band_sum(int band)
@@ -314,19 +348,40 @@ static void enc_step(void)
     }
 }
 
-static volatile LONG g_lit_n[96];
-static volatile LONG g_lit_ticks = 0;
+/* Fast non-atomic LED accumulators (written only inside sim_irq_off; reset requested via atomic flag).
+ * Avoids ~144,000 atomic LOCK XADD ops/sec on the RT audio thread! */
+static uint32_t g_lit_n[96];
+static uint32_t g_lit_ticks = 0;
+static volatile LONG g_lit_reset_req = 0;
+
+/* Only the 12 actual hardware LED pins on Dual Stomp / Lite (8 module LEDs + 4 footswitch PWM channels). */
+static const struct { uint8_t port; uint8_t bit; } g_led_pins[12] = {
+    {0, 11}, {0, 17}, {0, 21},          /* GPIO1: DEL, MOD, AMP */
+    {1,  4}, {1,  7}, {1,  9}, {1, 11}, /* GPIO2: FS L yellow/blue, FS R blue/yellow */
+    {1, 14}, {1, 23}, {1, 26}, {1, 27}, /* GPIO2: REV, OD, GATE, CAB */
+    {2, 17},                            /* GPIO3: EQ */
+};
 
 static void lights_count(void)
 {
-    gpio_settle();
-    for (int p = 0; p < 3; p++) {
-        uint32_t dr = *slot(gpio_base[p]);
-        for (int b = 0; b < 32; b++) {
-            if ((dr >> b) & 1u) InterlockedIncrement(&g_lit_n[p * 32 + b]);
+    if (InterlockedExchange(&g_lit_reset_req, 0) != 0) {
+        for (int i = 0; i < 12; i++) {
+            g_lit_n[g_led_pins[i].port * 32 + g_led_pins[i].bit] = 0;
         }
+        g_lit_ticks = 0;
     }
-    InterlockedIncrement(&g_lit_ticks);
+    gpio_settle();
+    uint32_t dr[3] = {
+        g_gpio_dr[0] ? *g_gpio_dr[0] : 0u,
+        g_gpio_dr[1] ? *g_gpio_dr[1] : 0u,
+        g_gpio_dr[2] ? *g_gpio_dr[2] : 0u,
+    };
+    for (int i = 0; i < 12; i++) {
+        int p = g_led_pins[i].port;
+        int b = g_led_pins[i].bit;
+        g_lit_n[p * 32 + b] += (dr[p] >> b) & 1u;
+    }
+    g_lit_ticks++;
 }
 
 /* ---- Live Audio Engine Bridge ------------------------------------------------------------------------------------ */
@@ -724,10 +779,13 @@ void usb_task(void)
         g_tick_t = now;
     }
 
-    if (now - g_yield_t >= 2.0) {
-        Sleep(2);
-        g_yield_t = now_ms();
-    }
+    /* Publish any direct framebuffer writes (e.g. startup lcd_text before lcd_flush). */
+    lcd_flush();
+
+    /* Yield cleanly EVERY pass (main.c only polls inputs at 100 Hz and redraws LCD at 20 Hz).
+     * Previously spinning for 2 ms before Sleep(2) burned ~47% of a CPU core doing nothing. */
+    Sleep(g_in_n > 0 ? 1 : 8);
+    g_yield_t = now_ms();
 }
 
 static unsigned __stdcall fw_thread_proc(void *arg)
@@ -763,6 +821,7 @@ OS_EXPORT int os_start(void)
 {
     clock_init_once();
     usb_cs_ensure();
+    gpio_cache_init();
     if (!os_flash_ptr()) return -1;
 
     g_tick_t = g_yield_t = now_ms();
@@ -832,6 +891,10 @@ OS_EXPORT void os_set_dsp_mode(int uncapped_desktop)
 }
 
 OS_EXPORT const uint16_t *os_fb(void) { return g_fb; }
+OS_EXPORT uint32_t os_fb_gen(void)
+{
+    return (uint32_t)InterlockedCompareExchange(&g_fb_gen, 0, 0);
+}
 
 OS_EXPORT void os_copy_fb_rgba(uint8_t *dst_rgba)
 {
@@ -847,21 +910,21 @@ OS_EXPORT void os_copy_fb_rgba(uint8_t *dst_rgba)
 
 OS_EXPORT int os_lit(int port, int bit)
 {
-    LONG ticks = InterlockedCompareExchange(&g_lit_ticks, 0, 0);
-    if (port < 1 || port > 3 || bit < 0 || bit > 31 || ticks <= 0) return 0;
-    LONG n = InterlockedCompareExchange(&g_lit_n[(port - 1) * 32 + bit], 0, 0);
-    return (int)((int64_t)n * 1000 / ticks);
+    uint32_t ticks = g_lit_ticks;
+    if (port < 1 || port > 3 || bit < 0 || bit > 31 || ticks == 0) return 0;
+    uint32_t n = g_lit_n[(port - 1) * 32 + bit];
+    int pm = (int)((uint64_t)n * 1000u / ticks);
+    return pm > 1000 ? 1000 : pm;
 }
 
 OS_EXPORT void os_lit_reset(void)
 {
-    for (int i = 0; i < 96; i++) InterlockedExchange(&g_lit_n[i], 0);
-    InterlockedExchange(&g_lit_ticks, 0);
+    InterlockedExchange(&g_lit_reset_req, 1);
 }
 
 OS_EXPORT int os_lit_ticks(void)
 {
-    return (int)InterlockedCompareExchange(&g_lit_ticks, 0, 0);
+    return (int)g_lit_ticks;
 }
 
 OS_EXPORT void os_send(const char *line)

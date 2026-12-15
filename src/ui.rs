@@ -94,6 +94,10 @@ pub struct OpenStompApp {
     // LCD texture & LED state
     fb_rgba: Vec<u8>,
     lcd_tex: Option<TextureHandle>,
+    last_fb_gen: u32,
+    last_fb_change: Instant,
+    last_audio_active: Instant,
+    last_frame_at: Instant,
     mod_lit: [f32; 8],
     fs_color: [Color32; 2],
     fs_glow: [f32; 2],
@@ -164,6 +168,10 @@ impl OpenStompApp {
             mute: false,
             fb_rgba: vec![0u8; 320 * 240 * 4],
             lcd_tex: None,
+            last_fb_gen: 0,
+            last_fb_change: Instant::now(),
+            last_audio_active: Instant::now() - Duration::from_secs(5),
+            last_frame_at: Instant::now(),
             mod_lit: [0.0; 8],
             fs_color: [Color32::TRANSPARENT; 2],
             fs_glow: [0.0; 2],
@@ -250,6 +258,8 @@ impl OpenStompApp {
         self.pin_sources.clear();
         self.timed_releases.clear();
         self.edit_drag = None;
+        self.last_fb_gen = 0;
+        self.last_fb_change = Instant::now();
         self.mod_lit = [0.0; 8];
         self.fs_color = [Color32::TRANSPARENT; 2];
         self.fs_glow = [0.0; 2];
@@ -533,9 +543,12 @@ impl OpenStompApp {
         }
     }
 
-    fn poll_firmware_state(&mut self, ctx: &egui::Context) {
-        // Expire timed tap releases
+    fn poll_firmware_state(&mut self, ctx: &egui::Context, minimized: bool) {
         let now = Instant::now();
+        let dt = now.duration_since(self.last_frame_at).as_secs_f32().clamp(0.001, 0.5);
+        self.last_frame_at = now;
+
+        // Expire timed tap releases
         let mut released: Vec<&'static str> = Vec::new();
         self.timed_releases.retain(|t| {
             if now >= t.release_at {
@@ -557,64 +570,18 @@ impl OpenStompApp {
             }
         }
 
-        // Poll ASIO status (detect driver reset requests e.g. user changed buffer size in Volt Control Panel)
-        let prev_resets = self.asio_status.reset_requests;
+        // Zero-allocation check for ASIO driver reset requests (e.g. user changed Volt buffer size)
         if self.asio_status.streaming {
-            self.asio_status = asio::status();
-            if self.asio_status.reset_requests != prev_resets {
+            let resets = asio::poll_reset_requests();
+            if resets != self.asio_status.reset_requests {
+                self.asio_status.reset_requests = resets;
                 self.open_asio_from_cfg();
             }
         }
 
+        let mut should_save_flash = false;
         if let Some(inst) = &self.fw {
-            // Update LCD texture
-            inst.copy_fb_rgba(&mut self.fb_rgba);
-            let img = ColorImage::from_rgba_unmultiplied([320, 240], &self.fb_rgba);
-            if let Some(tex) = &mut self.lcd_tex {
-                tex.set(img, TextureOptions::NEAREST);
-            } else {
-                self.lcd_tex = Some(ctx.load_texture("openstomp_lcd", img, TextureOptions::NEAREST));
-            }
-
-            // Update hardware LEDs from firmware PWM counters (after >= 24 ticks = 3 PWM cycles)
-            if self.cfg.model != PedalModel::TinyStomp && inst.lit_ticks() >= 24 {
-                for (i, m) in MOD_BTNS.iter().enumerate() {
-                    let duty = inst.lit(m.led_port, m.led_bit);
-                    self.mod_lit[i] = if m.led_active_high { duty } else { 1.0 - duty };
-                }
-                let fs_pins = [((2, 7), (2, 4)), ((2, 9), (2, 11))];
-                for (i, (blue, yellow)) in fs_pins.iter().enumerate() {
-                    let b = inst.lit(blue.0, blue.1);
-                    let y = inst.lit(yellow.0, yellow.1);
-                    let a = b.max(y);
-                    self.fs_glow[i] = a;
-                    if a <= 0.02 {
-                        self.fs_color[i] = Color32::TRANSPARENT;
-                    } else {
-                        let r = (255.0 * y + 70.0 * b).min(255.0) as u8;
-                        let g = (196.0 * y + 150.0 * b).min(255.0) as u8;
-                        let bl = (30.0 * y + 255.0 * b).min(255.0) as u8;
-                        self.fs_color[i] = Color32::from_rgb(r, g, bl);
-                    }
-                }
-                inst.lit_reset();
-            }
-
-            // Update live meters
-            let m = inst.meters();
-            self.meters = m;
-            let decay = 0.86f32;
-            self.in_bar = m.in_peak.max(self.in_bar * decay);
-            self.ol_bar = m.out_l_peak.max(self.ol_bar * decay);
-            self.or_bar = m.out_r_peak.max(self.or_bar * decay);
-            if m.in_peak >= 0.98 {
-                self.in_clip_until = Some(now + Duration::from_secs(2));
-            }
-            if m.out_l_peak >= 0.98 || m.out_r_peak >= 0.98 {
-                self.out_clip_until = Some(now + Duration::from_secs(2));
-            }
-
-            // Auto-persist flash.bin 1 second after any preset save / setting change
+            // Auto-persist flash.bin 1 second after any preset save / setting change (even while minimized)
             let beat = inst.flash_beat();
             if beat != self.last_flash_beat {
                 self.last_flash_beat = beat;
@@ -622,9 +589,103 @@ impl OpenStompApp {
             }
             if let Some(since) = self.flash_dirty_since {
                 if now.duration_since(since) >= Duration::from_secs(1) {
-                    self.save_flash_now();
+                    should_save_flash = true;
                 }
             }
+
+            if !minimized {
+                // Upload LCD texture ONLY when the firmware actually modified framebuffer pixels
+                let gen = inst.fb_gen();
+                if gen != self.last_fb_gen || self.lcd_tex.is_none() {
+                    self.last_fb_gen = gen;
+                    self.last_fb_change = now;
+                    inst.copy_fb_rgba(&mut self.fb_rgba);
+                    let img = ColorImage::from_rgba_unmultiplied([320, 240], &self.fb_rgba);
+                    if let Some(tex) = &mut self.lcd_tex {
+                        tex.set(img, TextureOptions::NEAREST);
+                    } else {
+                        self.lcd_tex = Some(ctx.load_texture("openstomp_lcd", img, TextureOptions::NEAREST));
+                    }
+                }
+
+                // Update hardware LEDs from firmware PWM counters (after >= 24 ticks = 3 PWM cycles)
+                if self.cfg.model != PedalModel::TinyStomp && inst.lit_ticks() >= 24 {
+                    for (i, m) in MOD_BTNS.iter().enumerate() {
+                        let duty = inst.lit(m.led_port, m.led_bit);
+                        self.mod_lit[i] = if m.led_active_high { duty } else { 1.0 - duty };
+                    }
+                    let fs_pins = [((2, 7), (2, 4)), ((2, 9), (2, 11))];
+                    for (i, (blue, yellow)) in fs_pins.iter().enumerate() {
+                        let b = inst.lit(blue.0, blue.1);
+                        let y = inst.lit(yellow.0, yellow.1);
+                        let a = b.max(y);
+                        self.fs_glow[i] = a;
+                        if a <= 0.02 {
+                            self.fs_color[i] = Color32::TRANSPARENT;
+                        } else {
+                            let r = (255.0 * y + 70.0 * b).min(255.0) as u8;
+                            let g = (196.0 * y + 150.0 * b).min(255.0) as u8;
+                            let bl = (30.0 * y + 255.0 * b).min(255.0) as u8;
+                            self.fs_color[i] = Color32::from_rgb(r, g, bl);
+                        }
+                    }
+                    inst.lit_reset();
+                }
+
+                // Update live meters with frame-rate-independent smooth decay
+                let m = inst.meters();
+                self.meters = m;
+                if m.in_peak > 0.0018 || m.out_l_peak > 0.0018 || m.out_r_peak > 0.0018 {
+                    self.last_audio_active = now;
+                }
+                let decay = (-dt / 0.14).exp();
+                self.in_bar = m.in_peak.max(self.in_bar * decay);
+                self.ol_bar = m.out_l_peak.max(self.ol_bar * decay);
+                self.or_bar = m.out_r_peak.max(self.or_bar * decay);
+                if self.in_bar < 0.0005 { self.in_bar = 0.0; }
+                if self.ol_bar < 0.0005 { self.ol_bar = 0.0; }
+                if self.or_bar < 0.0005 { self.or_bar = 0.0; }
+                if m.in_peak >= 0.98 {
+                    self.in_clip_until = Some(now + Duration::from_secs(2));
+                }
+                if m.out_l_peak >= 0.98 || m.out_r_peak >= 0.98 {
+                    self.out_clip_until = Some(now + Duration::from_secs(2));
+                }
+            }
+        }
+        if should_save_flash {
+            self.save_flash_now();
+        }
+    }
+
+    fn next_repaint_interval(&self, ctx: &egui::Context, minimized: bool) -> Duration {
+        if minimized {
+            return Duration::from_millis(500);
+        }
+        let now = Instant::now();
+        let any_pin_held = self.pin_sources.values().any(|s| !s.is_empty());
+        let interacting = self.edit_drag.is_some()
+            || self.exp_dragging
+            || any_pin_held
+            || !self.timed_releases.is_empty();
+        if interacting {
+            return Duration::from_millis(33); // 30 Hz during active control interaction
+        }
+
+        let lcd_recent = now.duration_since(self.last_fb_change) < Duration::from_millis(350);
+        let audio_active = now.duration_since(self.last_audio_active) < Duration::from_millis(1200)
+            || self.in_bar > 0.001
+            || self.ol_bar > 0.001
+            || self.or_bar > 0.001;
+        if lcd_recent || audio_active {
+            return Duration::from_millis(50); // 20 Hz matches firmware's own UI refresh rate
+        }
+
+        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        if focused {
+            Duration::from_millis(250) // 4 Hz idle while visible & silent
+        } else {
+            Duration::from_millis(500) // 2 Hz idle while unfocused & silent
         }
     }
 
@@ -1771,17 +1832,20 @@ impl eframe::App for OpenStompApp {
             self.import_file_into_slot(&path, None);
         }
 
+        let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
         self.handle_keyboard(ctx);
-        self.poll_firmware_state(ctx);
+        self.poll_firmware_state(ctx, minimized);
 
-        self.draw_top_bar(ctx);
-        self.draw_bottom_bar(ctx);
-        self.draw_pedal_stage(ctx);
-        self.draw_slots_window(ctx);
-        self.draw_keys_window(ctx);
+        if !minimized {
+            self.draw_top_bar(ctx);
+            self.draw_bottom_bar(ctx);
+            self.draw_pedal_stage(ctx);
+            self.draw_slots_window(ctx);
+            self.draw_keys_window(ctx);
+        }
 
-        // Keep live LCD, LEDs, and meters refreshing smoothly at 60 fps
-        ctx.request_repaint_after(Duration::from_millis(16));
+        // Adaptive repaint cadence: 30 Hz interacting, 20 Hz playing/LCD change, 2-4 Hz idle
+        ctx.request_repaint_after(self.next_repaint_interval(ctx, minimized));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

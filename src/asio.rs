@@ -56,6 +56,7 @@ extern "C" {
     fn os_asio_control_panel();
     fn os_asio_get_status(out: *mut RawAsioStatus);
     fn os_asio_get_channel_name(is_input: c_int, ch: c_int, buf: *mut c_char, cap: c_int) -> c_int;
+    fn os_asio_reset_requests() -> u32;
 }
 
 #[derive(Clone, Debug, Default)]
@@ -159,6 +160,10 @@ pub fn set_dry_bypass(bypass: bool) {
 
 pub fn control_panel() {
     unsafe { os_asio_control_panel() };
+}
+
+pub fn poll_reset_requests() -> u32 {
+    unsafe { os_asio_reset_requests() }
 }
 
 pub fn status() -> AsioStatus {

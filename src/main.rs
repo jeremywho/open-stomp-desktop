@@ -15,6 +15,12 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([1140.0, 680.0])
             .with_min_inner_size([760.0, 520.0])
             .with_drag_and_drop(true),
+        // Disable MSAA/depth/stencil and GL VSync spin-wait (DWM already composites
+        // Windows desktop windows tear-free, and our adaptive repaint timer caps FPS).
+        vsync: false,
+        multisampling: 0,
+        depth_buffer: 0,
+        stencil_buffer: 0,
         ..Default::default()
     };
 

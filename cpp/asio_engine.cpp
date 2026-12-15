@@ -590,3 +590,7 @@ extern "C" int os_asio_get_channel_name(int is_input, int ch, char *buf, int cap
     buf[cap - 1] = '\0';
     return 0;
 }
+
+extern "C" uint32_t os_asio_reset_requests(void) {
+    return g_asio.reset_requests.load(std::memory_order_relaxed);
+}

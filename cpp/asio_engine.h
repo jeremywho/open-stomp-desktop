@@ -53,6 +53,7 @@ void os_asio_control_panel(void);
 /* Reads active driver status & channel names (valid while driver is open). */
 void os_asio_get_status(os_asio_status *out);
 int  os_asio_get_channel_name(int is_input, int ch, char *buf, int cap);
+uint32_t os_asio_reset_requests(void);
 
 #ifdef __cplusplus
 }

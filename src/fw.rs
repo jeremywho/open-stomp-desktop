@@ -107,6 +107,7 @@ type FnPin = unsafe extern "C" fn(c_int, c_int, c_int);
 type FnTurn = unsafe extern "C" fn(c_int);
 type FnAdc = unsafe extern "C" fn(c_int, c_int);
 type FnSetDspMode = unsafe extern "C" fn(c_int);
+type FnFbGen = unsafe extern "C" fn() -> u32;
 type FnCopyFbRgba = unsafe extern "C" fn(*mut u8);
 type FnLit = unsafe extern "C" fn(c_int, c_int) -> c_int;
 type FnLitReset = unsafe extern "C" fn();
@@ -151,6 +152,7 @@ pub struct FirmwareInstance {
     fn_turn: FnTurn,
     fn_adc: FnAdc,
     fn_set_dsp_mode: FnSetDspMode,
+    fn_fb_gen: FnFbGen,
     fn_copy_fb_rgba: FnCopyFbRgba,
     fn_lit: FnLit,
     fn_lit_reset: FnLitReset,
@@ -194,6 +196,7 @@ impl FirmwareInstance {
         let fn_turn = sym!(b"os_turn\0", FnTurn);
         let fn_adc = sym!(b"os_adc\0", FnAdc);
         let fn_set_dsp_mode = sym!(b"os_set_dsp_mode\0", FnSetDspMode);
+        let fn_fb_gen = sym!(b"os_fb_gen\0", FnFbGen);
         let fn_copy_fb_rgba = sym!(b"os_copy_fb_rgba\0", FnCopyFbRgba);
         let fn_lit = sym!(b"os_lit\0", FnLit);
         let fn_lit_reset = sym!(b"os_lit_reset\0", FnLitReset);
@@ -244,6 +247,7 @@ impl FirmwareInstance {
             fn_turn,
             fn_adc,
             fn_set_dsp_mode,
+            fn_fb_gen,
             fn_copy_fb_rgba,
             fn_lit,
             fn_lit_reset,
@@ -296,6 +300,10 @@ impl FirmwareInstance {
 
     pub fn set_dsp_mode(&self, uncapped: bool) {
         unsafe { (self.fn_set_dsp_mode)(if uncapped { 1 } else { 0 }) };
+    }
+
+    pub fn fb_gen(&self) -> u32 {
+        unsafe { (self.fn_fb_gen)() }
     }
 
     pub fn copy_fb_rgba(&self, dst: &mut [u8]) {
