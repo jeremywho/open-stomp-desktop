@@ -28,7 +28,7 @@ impl Default for AppConfig {
             out_r_ch: 1,
             req_block: 0, // 0 = driver preferred buffer size
             input_gain_db: 0.0,
-            master_knob: 0.76,
+            master_knob: 0.50,
             exp_pedal: 1.0,
             uncapped_dsp: false,
             show_key_hints: true,

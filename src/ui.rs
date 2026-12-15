@@ -1657,11 +1657,19 @@ impl OpenStompApp {
             };
             if ui.button(btn_txt).clicked() {
                 let mut dlg = rfd::FileDialog::new();
-                dlg = if is_nam {
-                    dlg.add_filter("NAM A2-Lite Model", &["nam"])
+                if is_nam {
+                    let default_dir = Path::new(r"D:\data\music\NAM");
+                    if default_dir.exists() {
+                        dlg = dlg.set_directory(default_dir);
+                    }
+                    dlg = dlg.add_filter("NAM A2-Lite Model", &["nam"]);
                 } else {
-                    dlg.add_filter("Cabinet IR WAV", &["wav"])
-                };
+                    let default_dir = Path::new(r"D:\data\music\IRs");
+                    if default_dir.exists() {
+                        dlg = dlg.set_directory(default_dir);
+                    }
+                    dlg = dlg.add_filter("Cabinet IR WAV", &["wav"]);
+                }
                 if let Some(path) = dlg.pick_file() {
                     self.import_file_into_slot(&path, Some(sel));
                 }
