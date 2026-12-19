@@ -2,10 +2,10 @@
 mod asio;
 #[path = "../fw.rs"]
 mod fw;
+#[allow(dead_code)]
 #[path = "../slots_convert.rs"]
 mod slots_convert;
 
-use std::path::Path;
 use std::time::Duration;
 
 fn make_test_wav_ir() -> Vec<u8> {
@@ -38,9 +38,11 @@ fn make_test_wav_ir() -> Vec<u8> {
 }
 
 fn main() {
-    let dll = Path::new(r"C:\Data\Repos\open-stomp-desktop\target\release\openstomp_fw.dll");
-    let demo = Path::new(r"C:\Data\Repos\open-stomp-desktop\assets\demo-flash.bin");
-    let flash = fw::load_demo_flash_gz(demo).expect("load demo flash");
+    let dll_path = fw::find_asset("openstomp_fw.dll").expect("openstomp_fw.dll next to live-selftest.exe");
+    let demo_path = fw::find_asset("assets/demo-flash.bin").expect("assets/demo-flash.bin");
+    println!("   DLL: {}\n   Demo flash: {}", dll_path.display(), demo_path.display());
+    let dll = dll_path.as_path();
+    let flash = fw::load_demo_flash_gz(&demo_path).expect("load demo flash");
 
     println!("1) Booting Dual Stomp firmware DLL...");
     let inst = fw::FirmwareInstance::start(dll, fw::PedalModel::DualStomp, &flash, 0.76, 1.0, false)

@@ -9,6 +9,16 @@
 #include "../third_party/open-stomp-firmware/firmware/apps/v7-ui/main.c"
 #undef main
 
+/* Input De-emphasis undoes the pedal's analog +8 dB treble lift; a flat interface input (UA Volt Hi-Z) has none.
+ * settings_defaults() snapshots this as the default before settings_load() applies a saved user choice. */
+int fw_main_desktop(void)
+{
+    s_in_flat = 0.0f;
+    in_flat = 0.0f;
+    in_flat_w = 0.0f;
+    return fw_main();
+}
+
 int sim_dsp_tenths(void)
 {
     if (tun_on) return 150;

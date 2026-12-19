@@ -29,7 +29,7 @@
 #include "fxstore.h"
 
 /* Provided by native_sim_main.c */
-extern int      fw_main(void);
+extern int      fw_main_desktop(void);
 extern uint32_t sim_dsp_cycles(void);
 extern int      sim_dsp_tenths(void);
 extern uint32_t sim_dsp_period(void);
@@ -648,6 +648,7 @@ static struct power_status pw = { .pct = 100, .pct_now = 100, .mv = 4200, .adc10
 void power_set_bat_ch(unsigned ch) { (void)ch; }
 void power_update(uint32_t ms, int host, int allow_host) { (void)ms; (void)host; (void)allow_host; }
 const struct power_status *power_get(void) { return &pw; }
+void power_set_exact(int on) { (void)on; }
 int sdram_mem(int region, uint32_t base, int type) { (void)region; (void)base; (void)type; return 0; }
 int mpu_region(int region, uint32_t base, int size_log2, int type) { (void)region; (void)base; (void)size_log2; (void)type; return 0; }
 void dcache_set(int on) { (void)on; }
@@ -669,6 +670,9 @@ int ble_host(void) { return 0; }
 int ble_read_line(char *buf, int cap) { (void)buf; (void)cap; return 0; }
 int ble_read_raw(uint8_t *buf, int cap) { (void)buf; (void)cap; return 0; }
 int ble_text(const char *s) { (void)s; return 0; }
+int ble_status_text(const char *s) { (void)s; return 0; }
+uint32_t ble_text_max(void) { return 0; }
+volatile uint32_t ble_syncs = 0;
 uint32_t ble_room(void) { return 0; }
 void ble_tick(void) {}
 void ble_at(const char *cmd) { (void)cmd; }
@@ -792,7 +796,7 @@ static unsigned __stdcall fw_thread_proc(void *arg)
 {
     (void)arg;
     if (setjmp(g_quit_jmp) == 0) {
-        fw_main();
+        fw_main_desktop();
     }
     return 0;
 }
