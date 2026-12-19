@@ -133,12 +133,23 @@ pub struct OpenStompApp {
     slot_status_msg: Option<(String, bool)>,
     confirm_reset_flash: bool,
     show_keys_win: bool,
+    gpu_info: String,
 }
 
 impl OpenStompApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_windows_fonts(&cc.egui_ctx);
         apply_visuals(&cc.egui_ctx);
+
+        let gpu_info = cc
+            .wgpu_render_state
+            .as_ref()
+            .map(|st| {
+                let info = st.adapter.get_info();
+                format!("{:?} - {}", info.backend, info.name)
+            })
+            .unwrap_or_else(|| "Unknown GPU".to_string());
+        let _ = std::fs::write(config::data_dir().join("renderer.txt"), &gpu_info);
 
         let dll_path = fw::find_asset("openstomp_fw.dll")
             .or_else(|| fw::find_asset("build/fw_dll/openstomp_fw.dll"))
@@ -199,6 +210,7 @@ impl OpenStompApp {
             slot_status_msg: None,
             confirm_reset_flash: false,
             show_keys_win: false,
+            gpu_info,
         };
 
         app.boot_firmware(app.cfg.model, None);
@@ -952,9 +964,15 @@ impl OpenStompApp {
                             )
                         };
                         let dsp_tip = if self.cfg.uncapped_dsp {
-                            "Uncapped desktop CPU mode: pedal overload guard sees real PC CPU load. Click to simulate real 600 MHz pedal limits."
+                            format!(
+                                "Uncapped desktop CPU mode: pedal overload guard sees real PC CPU load. Click to simulate real 600 MHz pedal limits.\nRenderer: {}",
+                                self.gpu_info
+                            )
                         } else {
-                            "Simulating real 600 MHz pedal DSP headroom & overload guard. Click to switch to Uncapped Desktop CPU."
+                            format!(
+                                "Simulating real 600 MHz pedal DSP headroom & overload guard. Click to switch to Uncapped Desktop CPU.\nRenderer: {}",
+                                self.gpu_info
+                            )
                         };
                         if ui
                             .add_sized([0.0, 24.0], egui::Button::new(egui::RichText::new(dsp_label).size(12.5)))
@@ -1848,7 +1866,7 @@ impl eframe::App for OpenStompApp {
         ctx.request_repaint_after(self.next_repaint_interval(ctx, minimized));
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         self.save_flash_now();
         self.cfg.save();
         asio::close();

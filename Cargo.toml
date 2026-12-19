@@ -8,7 +8,7 @@ build = "build.rs"
 cc = "1"
 
 [dependencies]
-eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.31.1", default-features = false, features = ["wgpu", "default_fonts"] }
 egui = "0.31.1"
 flate2 = "1.1"
 crc32fast = "1.5"
