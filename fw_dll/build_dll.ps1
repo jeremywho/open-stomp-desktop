@@ -1,17 +1,55 @@
 param(
-    [string]$OutDir = "$PSScriptRoot\..\build\fw_dll"
+    [string]$OutDir = "$PSScriptRoot\..\build\fw_dll",
+    [string]$Clang = '',
+    [string]$ClangPP = ''
 )
 $ErrorActionPreference = 'Stop'
 
-$clang   = 'C:\Data\Repos\emsdk\upstream\bin\clang.exe'
-$clangpp = 'C:\Data\Repos\emsdk\upstream\bin\clang++.exe'
-if (-not (Test-Path $clang)) { throw "clang not found at $clang" }
-
 # Locate MSVC & Windows SDK include/lib paths via vswhere
 $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+if (-not (Test-Path $vswhere)) {
+    throw "vswhere.exe not found. Install Visual Studio (or Build Tools) with Desktop development with C++."
+}
 $vsPath  = & $vswhere -latest -property installationPath
-if (-not $vsPath) { throw "Visual Studio not found" }
+if (-not $vsPath) { throw "Visual Studio with C++ Build Tools not found." }
 $vcvars  = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+
+$repoRoot = (Resolve-Path "$PSScriptRoot\..").Path
+$fwDir    = Join-Path $repoRoot 'third_party\open-stomp-firmware\firmware'
+if (-not (Test-Path (Join-Path $fwDir 'version.mk'))) {
+    throw "Open Stomp firmware not found at $fwDir. Clone https://github.com/JackMechem/open-stomp-firmware into third_party\open-stomp-firmware first."
+}
+
+function Find-Clang([string]$explicit, [string]$envVar, [string]$exeName) {
+    if ($explicit) {
+        if (-not (Test-Path $explicit)) { throw "$exeName not found at $explicit" }
+        return $explicit
+    }
+    $fromEnv = [Environment]::GetEnvironmentVariable($envVar)
+    if ($fromEnv -and (Test-Path $fromEnv)) { return $fromEnv }
+    $cmd = Get-Command $exeName -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $candidates = @(
+        (Join-Path $vsPath "VC\Tools\Llvm\x64\bin\$exeName"),
+        "C:\Program Files\LLVM\bin\$exeName"
+    )
+    if ($env:EMSDK) {
+        $candidates += (Join-Path $env:EMSDK "upstream\bin\$exeName")
+    }
+    $candidates += (Join-Path (Split-Path $repoRoot -Parent) "emsdk\upstream\bin\$exeName")
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { return $c }
+    }
+    throw "$exeName not found. Install LLVM/Clang (e.g. winget install LLVM.LLVM or Visual Studio C++ Clang tools) or pass -Clang <path>."
+}
+
+$clang   = Find-Clang $Clang 'CLANG' 'clang.exe'
+$clangpp = if ($ClangPP) {
+    Find-Clang $ClangPP 'CLANGPP' 'clang++.exe'
+} else {
+    $sibling = Join-Path (Split-Path $clang -Parent) 'clang++.exe'
+    if (Test-Path $sibling) { $sibling } else { Find-Clang '' 'CLANGPP' 'clang++.exe' }
+}
 
 # Capture vcvars64 environment into current PowerShell session
 $envDump = cmd /c "`"$vcvars`" >nul 2>&1 && set"
@@ -21,8 +59,6 @@ foreach ($line in $envDump) {
     }
 }
 
-$repoRoot = (Resolve-Path "$PSScriptRoot\..").Path
-$fwDir    = Join-Path $repoRoot 'third_party\open-stomp-firmware\firmware'
 $objDir   = Join-Path $OutDir 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 

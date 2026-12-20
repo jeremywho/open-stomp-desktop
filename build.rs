@@ -2,6 +2,12 @@ use std::path::PathBuf;
 
 fn main() {
     let asio = PathBuf::from("third_party/asiosdk");
+    if !asio.join("common/asio.cpp").exists() {
+        panic!(
+            "Steinberg ASIO SDK not found at '{}'. Download the ASIO SDK from https://www.steinberg.net/developers/ and unpack it into third_party/asiosdk/.",
+            asio.display()
+        );
+    }
 
     // Compile Steinberg ASIO host WITHOUT UNICODE/_UNICODE because asiolist.cpp
     // calls narrow Win32 registry APIs (RegOpenKey / CharLowerBuff).
